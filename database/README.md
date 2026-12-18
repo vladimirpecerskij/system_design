@@ -1,14 +1,13 @@
-# ER-модель базы данных социальной сети (ДЗ №2 — Хранение данных)
+# ER-модель и стратегия распределённого хранения БД (ДЗ №2 — Занятие 3)
 
-Файл `schema.dbml` содержит полное описание схемы базы данных в формате **DBML** (Database Markup Language), совместимом с [dbdiagram.io](https://dbdiagram.io).
+Файл `schema.dbml` содержит ER-схему базы данных социальной сети (ВКонтакте) с детальными комментариями по **репликации**, **партиционированию** и **шардированию** каждого домена.
 
-## Ключевые архитектурные решения
-1. **Анкеты и интересы (`users`, `interests`, `user_interests`):** интересы вынесены в справочник со связью многие-ко-многим (N:M) для быстрого поиска людей по интересам без дублирования строк. Любовные отношения реализованы через `relationship_status` и опциональную ссылку `partner_user_id`.
-2. **Друзья и подписчики (`user_relationships`):** единая таблица направленных связей:
-   - `status = 'pending'` означает, что `requester_id` является подписчиком `target_id`.
-   - `status = 'accepted'` означает взаимную дружбу.
-3. **Посты, медиа и активность (`posts`, `media`, `post_media`, `hashtags`, `post_likes`, `post_views`, `comments`):**
-   - Медиафайлы (`photo`, `audio`, `video`) хранятся в едином реестре `media` со ссылками на S3/CDN и привязываются к постам через `post_media`.
-   - Для защиты от накрутки лайков и уникальных просмотров используются составные первичные ключи `(post_id, user_id)`, а для быстрого отображения ленты в `posts` хранятся денормализованные счётчики `likes_count` и `views_count`.
-4. **Чаты и прочитанность (`chats`, `chat_members`, `messages`, `message_reads`):**
-   - Прочитанность поддерживается на двух уровнях: быстрый указатель `last_read_message_id` в `chat_members` (для мгновенного подсчёта непрочитанных в списке диалогов) и детальная таблица `message_reads` (для отображения списка прочитавших в групповых чатах).
+## Сводная таблица стратегий по доменам
+
+| Домен / Таблицы | СУБД | Модель и тип репликации | Ключ и способ шардирования |
+| :--- | :--- | :--- | :--- |
+| **Пользователи и отношения** (`users`, `user_interests`, `user_relationships`) | PostgreSQL | `Master - Slave` (`Loss-less Semisync` + 2 Async Read Replicas), Read-Your-Own-Writes | `Key-based` (Consistent Hashing + Virtual Buckets) по `user_id` / `requester_id` |
+| **Медиа** (`media`) | PostgreSQL + S3 | `Master - Slave` (метаданные) + гео-репликация / Erasure Coding (файлы S3) | `Key-based` по `owner_id` |
+| **Посты и комментарии** (`posts`, `comments`) | PostgreSQL | `Master - Slave` (`Semisync` + Read Replicas + CDC Debezium -> Kafka) | `Key-based` по `author_id` (`posts`) и `post_id` (`comments`); партиционирование по дате |
+| **Лайки и просмотры** (`post_likes`, `post_views`) | Cassandra / Scylla | `Master-less` (`RF=3, W=2, R=1`, LWW) | `Key-based` (Consistent Hashing + VNodes) по `post_id` |
+| **Чаты и сообщения** (`chats`, `chat_members`, `messages`, `message_reads`) | Cassandra + PostgreSQL | `Master-less` (`RF=3, W=2, R=2`, Strong Consistency) для сообщений; `Semisync` для чатов | `Key-based` по `chat_id` + временные бакеты `(chat_id, bucket_id)` |
